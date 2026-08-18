@@ -1,2 +1,6 @@
-# Auto detect text files and perform LF normalization
+# detect text files and perform LF normalization
 * text=auto
+
+# detect SQL files
+*.sql linguist-language=SQL
+*.sql linguist-detectable=true
