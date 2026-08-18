@@ -1,3 +1,10 @@
+/*
+Returns a table with the three KPIs at the current time:
+kpi_name TEXT - name of KPI
+kpi TEXT - value of KPI
+delta TEXT - change in KPI
+*/
+
 WITH fby AS (
     SELECT 
         device_query_time,
