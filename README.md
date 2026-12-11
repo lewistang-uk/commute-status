@@ -34,6 +34,13 @@ streamlit run streamlit/app.py
 
 Alternatively, follow this link: https://twwlkzgnhepagkezvnhshj.streamlit.app/
 
+### Tests
+
+Run the KPI SQL tests from the project root:
+```bash
+python -m unittest discover -s tests
+```
+
 ---
 
 ## Data Source
@@ -119,7 +126,7 @@ LIMIT 5
 ;
 ```
 
-All queries used to find KPIs can be found in the scripts folder (queries.sql).
+The Streamlit app reads its KPI queries from [queries/now.sql](queries/now.sql) and [queries/day.sql](queries/day.sql). These queries calculate and format the KPI values and deltas before returning them to the app.
 
 ---
 

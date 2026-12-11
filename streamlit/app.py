@@ -15,6 +15,7 @@ if API_KEY is None:
 # get database location
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
+QUERIES = ROOT / "queries"
 
 # check if weekday morning
 now = datetime.now(timezone.utc)
@@ -70,137 +71,32 @@ indirect_trains = find_indirect_trains()
 if train_no not in indirect_trains and destination != "Earls Court": # some late night trains terminate at ECT
     direct = True
 
-# for average headway and waiting time estimates
-now_query = """
-WITH fby AS (
-    SELECT 
-        device_query_time,
-        time_to_station,
-        LAG(time_to_station) OVER (PARTITION BY device_query_time ORDER BY time_to_station) AS prev_tts
-    FROM arrivals
-    WHERE station = "FBY"
-    AND NOT COALESCE(direction, "N/A") = "inbound"
-)
-SELECT
-    CASE 
-        WHEN COUNT(*) = 1 THEN NULL 
-        ELSE ROUND(SUM(COALESCE(time_to_station-prev_tts, 0)) / (COUNT(*)-1), 1) 
-    END AS avg_headway,
-    CASE 
-        WHEN COUNT(*) = 1 THEN "N/A" 
-        ELSE ROUND(SUM(COALESCE((time_to_station-prev_tts) * (time_to_station-prev_tts), 0)) / (2*(SUM(COALESCE(time_to_station-prev_tts, 0)))), 1)
-    END AS avg_wait_time
-FROM fby
-GROUP BY device_query_time
-ORDER BY device_query_time DESC
-LIMIT 5
-;
-"""
-
-day_query = """
-WITH fby AS (
-    SELECT 
-        device_query_time,
-        time_to_station,
-        LAG(time_to_station) OVER (PARTITION BY device_query_time ORDER BY time_to_station) AS prev_tts
-    FROM arrivals
-    WHERE station = "FBY"
-    AND NOT COALESCE(direction, "N/A") = "inbound"
-),
-kpis AS (
-    SELECT
-        CASE 
-            WHEN COUNT(*) = 1 THEN "N/A"
-            ELSE ROUND(SUM(COALESCE(time_to_station-prev_tts, 0)) / (COUNT(*)-1), 1) 
-        END AS avg_headway,
-        CASE 
-            WHEN COUNT(*) = 1 THEN "N/A" 
-            ELSE ROUND(SUM(COALESCE((time_to_station-prev_tts) * (time_to_station-prev_tts), 0)) / (2*(SUM(COALESCE(time_to_station-prev_tts, 0)))), 1)
-        END AS avg_wait_time,
-        device_query_time
-    FROM fby
-    GROUP BY device_query_time
-    ORDER BY device_query_time
-)
-SELECT 
-    AVG(avg_headway) AS hwy,
-    AVG(avg_wait_time) AS awt
-FROM kpis
-GROUP BY DATE(device_query_time)
-ORDER BY DATE(device_query_time) DESC
-LIMIT 5
-;
-"""
 st.title("Southfields Station")
 
 if is_weekday_morning:
-    # let the user select query
-    query_map = {
-        "Now": now_query,
-        "Day": day_query
-    }
-
     selection = st.selectbox("KPI period", ["Now", "Day"])
-    query = query_map[selection]
+    query = (QUERIES / f"{selection.lower()}.sql").read_text(encoding="utf-8")
 
-    # wrap inside a function to cache result
     @st.cache_data(ttl=120)
     def find_kpis(query):
         with sqlite3.connect(DATA / "tfl_train_data.db") as conn:
-            cursor = conn.cursor()
-            cursor.execute(query)
-            kpis=cursor.fetchall()
-            headways, waits = map(list, zip(*kpis))
-        return headways, waits
+            return conn.execute(query).fetchall()
 
-    headways, waits = find_kpis(query)
-    headways = [h if h is not None else "N/A" for h in headways]
-    waits = [w if w is not None else "N/A" for w in waits]
-    
-    # find average wait time in minutes
-    avg_wait = round(waits[0]/60, 1) if type(waits[0])!=str else "N/A"
-
-    if "N/A" in waits:
-        wait_delta_mins = "Delay likely"
-    else:
-        wait_delta_mins = f"{round(waits[0]/60 - (sum(waits[1:])/240), 1)} mins" # takes the last wait times from database, potentially Friday for Monday 7am queries
-
-    # make this a delta for positive time
-    if wait_delta_mins[0].isnumeric():
-        wait_delta_mins = "+" + wait_delta_mins
-
-    # find average headway
-    avg_headway = round(headways[0]/60, 1) if type(headways[0])!=str else "N/A"
-
-    if "N/A" in headways:
-        headway_delta_mins = "Delay likely"
-    else:
-        headway_delta_mins = f"{round(headways[0]/60 - (sum(headways[1:])/(240)), 1)} mins"
-
-    # make this a delta for positive time
-    if headway_delta_mins[0].isnumeric():
-        headway_delta_mins = "+" + headway_delta_mins
-
-    # find EWT
-    if (avg_wait != "N/A") and (avg_headway != "N/A"):
-        ewt = round(max(avg_wait - avg_headway/2, 0), 1) # because EWT is a non-negative KPI
-    else:
-        ewt = "N/A"
-
-    if "N/A" in headways or "N/A" in waits:
-        ewt_delta = "Delay likely"
-    else:
-        ewt_delta = f"{round(ewt - (sum(waits[1:]) - 0.5*sum(headways[1:]))/240, 1)} mins"
-
-    # make this a delta for positive time
-    if ewt_delta[0].isnumeric():
-        ewt_delta = "+" + ewt_delta
+    kpis = {
+        name: (value, delta)
+        for name, value, delta in find_kpis(query)
+    }
+    avg_headway, headway_delta_mins = kpis["Avg. Headway"]
+    avg_wait, wait_delta_mins = kpis["Avg. Wait Time"]
+    ewt, ewt_delta = kpis["Excess Wait Time"]
 
 else:
     avg_wait = "N/A"
     avg_headway = "N/A"
+    ewt = "N/A"
     wait_delta_mins = None
     headway_delta_mins = None
+    ewt_delta = None
 
 # build KPI containers
 col1, col2 = st.columns(2)
@@ -228,7 +124,7 @@ if is_weekday_morning:
         with st.container(border=True):
             st.metric(
                 "📏 Avg. Headway",
-                f"{avg_headway} mins",
+                avg_headway,
                 delta=headway_delta_mins,
                 delta_color="inverse",
             )
@@ -237,7 +133,7 @@ if is_weekday_morning:
         with st.container(border=True):
             st.metric(
                 "⏱️ Avg. Wait Time",
-                f"{avg_wait} mins",
+                avg_wait,
                 delta=wait_delta_mins,
                 delta_color="inverse",
             )
@@ -246,7 +142,7 @@ if is_weekday_morning:
         with st.container(border=True):
             st.metric(
                 "⌚ Excess Wait Time",
-                f"{ewt} mins",
+                ewt,
                 delta=ewt_delta,
                 delta_color="inverse",
             )
